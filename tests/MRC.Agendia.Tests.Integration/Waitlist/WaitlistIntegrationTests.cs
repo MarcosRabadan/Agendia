@@ -197,6 +197,50 @@ namespace MRC.Agendia.Tests.Integration.Waitlist
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         }
 
+        /// <summary>
+        /// Cancelling a whole series frees one slot per occurrence, and each of those goes through
+        /// the same notification. The series path calls it in a loop, so it inherits the overlap
+        /// search - and nothing was proving that end to end.
+        /// </summary>
+        [Fact]
+        public async Task CancelarUnaSerie_AvisaAQuienEsperaEnUnaHoraQueSolapa()
+        {
+            var owner = await RegisterOwnerAsync("wl-series");
+            await GenerateScheduleAsync(owner);
+            var service = await CreateServiceAsAsync(owner, durationMinutes: 60);
+            var clientToken = TestProvisioning.ProvisionClient("wl-series-b").Token;
+
+            var seriesResponse = await BookableBusinessFactory.SendAsync(_client, HttpMethod.Post,
+                "/api/Appointment/series", owner.Token,
+                new CreateAppointmentSeriesDto(
+                    ClientUserId: ClientAUserId(),
+                    EmployeeId: owner.EmployeeId,
+                    ServiceId: service.Id,
+                    StartTime: SlotTime,
+                    Frequency: RecurrenceFrequency.Weekly,
+                    Interval: 1,
+                    DaysOfWeek: new[] { SlotDate.DayOfWeek },
+                    DayOfMonth: null,
+                    StartDate: SlotDate,
+                    UntilDate: SlotDate.AddDays(7),
+                    Notes: null));
+            seriesResponse.EnsureSuccessStatusCode();
+            var series = await seriesResponse.Content.ReadFromJsonAsync<AppointmentSeriesResultDto>();
+            Assert.Equal(2, series!.Created.Count);
+
+            // 10:30 is full because the weekly class runs 10:00-11:00.
+            var join = await JoinAsync(clientToken,
+                new JoinWaitlistDto(owner.Business.Id, service.Id, SlotDate, new TimeOnly(10, 30), owner.EmployeeId));
+            Assert.Equal(HttpStatusCode.OK, join.StatusCode);
+
+            var cancel = await BookableBusinessFactory.SendAsync(_client, HttpMethod.Post,
+                $"/api/Appointment/series/{series.SeriesId}/cancel", owner.Token);
+            Assert.Equal(HttpStatusCode.OK, cancel.StatusCode);
+
+            var entry = Assert.Single(await GetMyWaitlistAsync(clientToken));
+            Assert.Equal(WaitlistStatus.Notified, entry.Status);
+        }
+
         [Fact]
         public async Task Apuntarse_ComoDueno_DevuelveForbidden()
         {

@@ -1,9 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using MRC.Agendia.Application.Appointments.DTO;
+using MRC.Agendia.Application.Waitlist;
 using MRC.Agendia.Application.Waitlist.DTO;
 using MRC.Agendia.Domain.Enums;
+using MRC.Agendia.Domain.Events;
 using MRC.Agendia.Tests.Integration.Infrastructure;
 
 namespace MRC.Agendia.Tests.Integration.Waitlist
@@ -103,6 +106,115 @@ namespace MRC.Agendia.Tests.Integration.Waitlist
             var entry = await db.WaitlistEntries.SingleAsync();
             Assert.Equal(WaitlistStatus.Notified, entry.Status);
             Assert.NotNull(entry.HoldUntil);
+        }
+
+        /// <summary>
+        /// The hold expiry sweep end to end: real job, real repository, real advisory lock, real
+        /// database. It was the only path of #350 whose wiring nothing exercised - the unit tests
+        /// hand it entries built by hand, with their Service already attached, so they cannot see
+        /// that the query has to LOAD it. Without that Include this throws, and in production the
+        /// hosted service would swallow it and retry once a minute forever.
+        /// </summary>
+        [SkippableFact]
+        public async Task An_expired_hold_hands_the_slot_to_the_next_overlapping_candidate()
+        {
+            Skip.IfNot(_factory.Available, "Docker/Postgres not available; test skipped.");
+            await _factory.ResetDatabaseAsync();
+
+            var client = _factory.CreateClient();
+            var setup = await BookableBusinessFactory.CreateAsync(client, _factory.Services, "pg-wl-expiry", Year, durationMinutes: 60);
+            var firstInQueue = TestProvisioning.ProvisionClient("pg-wl-expiry-1");
+            var secondInQueue = TestProvisioning.ProvisionClient("pg-wl-expiry-2");
+
+            var start = SlotDate.ToDateTime(SlotTime);
+            var booked = await BookableBusinessFactory.PostAppointmentAsync(client, setup.OwnerToken,
+                new CreateAppointmentDto(setup.ClientUserId, setup.EmployeeId, setup.Service.Id,
+                    start, start.AddMinutes(60), null));
+            booked.EnsureSuccessStatusCode();
+            var appointment = await booked.Content.ReadFromJsonAsync<AppointmentDto>();
+
+            // Queued at overlapping-but-different times; the first one gets the hold.
+            await JoinAsync(client, firstInQueue.Token, setup, new TimeOnly(10, 30));
+            await JoinAsync(client, secondInQueue.Token, setup, SlotTime);
+
+            (await BookableBusinessFactory.SendAsync(client, HttpMethod.Delete,
+                $"/api/Appointment/{appointment!.Id}", setup.OwnerToken)).EnsureSuccessStatusCode();
+
+            // The hold runs out without them booking.
+            await using (var db = _factory.CreateDbContext())
+            {
+                var held = await db.WaitlistEntries.SingleAsync(w => w.ClientUserId == firstInQueue.UserId);
+                Assert.Equal(WaitlistStatus.Notified, held.Status);
+                held.HoldUntil = DateTime.UtcNow.AddMinutes(-1);
+                await db.SaveChangesAsync();
+            }
+
+            using (var scope = _factory.Services.CreateScope())
+            {
+                var processor = scope.ServiceProvider.GetRequiredService<WaitlistHoldProcessor>();
+                Assert.Equal(1, await processor.ExpireDueHoldsAsync());
+            }
+
+            await using var check = _factory.CreateDbContext();
+            var expired = await check.WaitlistEntries.SingleAsync(w => w.ClientUserId == firstInQueue.UserId);
+            var next = await check.WaitlistEntries.SingleAsync(w => w.ClientUserId == secondInQueue.UserId);
+
+            Assert.Equal(WaitlistStatus.Expired, expired.Status);
+            // The turn passed to the 10:00 entry, whose slot overlaps the 10:30 one just released.
+            Assert.Equal(WaitlistStatus.Notified, next.Status);
+            Assert.NotNull(next.HoldUntil);
+        }
+
+        /// <summary>
+        /// Two cancellations freeing windows that both overlap the same queued slot, at the same
+        /// time, against the real advisory lock: whatever the interleaving, that client is
+        /// notified EXACTLY once. Widening the search widened what can race, and InMemory has no
+        /// shared database to race against.
+        /// </summary>
+        [SkippableFact]
+        public async Task Concurrent_cancellations_notify_the_same_client_only_once()
+        {
+            Skip.IfNot(_factory.Available, "Docker/Postgres not available; test skipped.");
+            await _factory.ResetDatabaseAsync();
+
+            var client = _factory.CreateClient();
+            var setup = await BookableBusinessFactory.CreateAsync(client, _factory.Services, "pg-wl-race", Year, durationMinutes: 60);
+            var waiting = TestProvisioning.ProvisionClient("pg-wl-race");
+
+            var first = await BookAsync(client, setup, SlotTime);
+            var second = await BookAsync(client, setup, new TimeOnly(11, 0));
+
+            // 10:30-11:30 overlaps both classes, so it is full and joining is allowed.
+            var join = await JoinAsync(client, waiting.Token, setup, new TimeOnly(10, 30));
+            Assert.Equal(HttpStatusCode.OK, join.StatusCode);
+
+            await Task.WhenAll(
+                BookableBusinessFactory.SendAsync(client, HttpMethod.Delete, $"/api/Appointment/{first.Id}", setup.OwnerToken),
+                BookableBusinessFactory.SendAsync(client, HttpMethod.Delete, $"/api/Appointment/{second.Id}", setup.OwnerToken));
+
+            await using var db = _factory.CreateDbContext();
+            var entry = await db.WaitlistEntries.SingleAsync();
+            Assert.Equal(WaitlistStatus.Notified, entry.Status);
+
+            var announced = await db.OutboxMessages
+                .CountAsync(m => m.Type == nameof(WaitlistSlotAvailable) && m.Payload.Contains(entry.Id.ToString()));
+            Assert.Equal(1, announced);
+        }
+
+        // ----- Helpers -----
+
+        private static Task<HttpResponseMessage> JoinAsync(HttpClient client, string token, BookableBusiness setup, TimeOnly at)
+            => BookableBusinessFactory.SendAsync(client, HttpMethod.Post, "/api/waitlist", token,
+                new JoinWaitlistDto(setup.BusinessId, setup.Service.Id, SlotDate, at, setup.EmployeeId));
+
+        private static async Task<AppointmentDto> BookAsync(HttpClient client, BookableBusiness setup, TimeOnly at)
+        {
+            var start = SlotDate.ToDateTime(at);
+            var response = await BookableBusinessFactory.PostAppointmentAsync(client, setup.OwnerToken,
+                new CreateAppointmentDto(setup.ClientUserId, setup.EmployeeId, setup.Service.Id,
+                    start, start.AddMinutes(60), null));
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<AppointmentDto>())!;
         }
     }
 }
