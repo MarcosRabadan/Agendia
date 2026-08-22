@@ -96,6 +96,26 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Repositories
             Assert.DoesNotContain(candidates, c => c.ClientUserId == "another-employee");
         }
 
+        /// <summary>
+        /// The other side of the same filter (#351): when what frees up is a seat of the BUSINESS
+        /// - an "any employee" hold running out - nobody is filtered out by which teacher they
+        /// asked for. Which of them actually fits is the capacity probe's call, not this query's.
+        /// </summary>
+        [Fact]
+        public async Task Candidatos_SinEmpleado_NoFiltraPorEmpleado()
+        {
+            using var ctx = NewContext($"wl-repo-{Guid.NewGuid()}");
+            await SeedAsync(ctx);
+            Add(ctx, "any-employee", new TimeOnly(10, 30), anyEmployee: true);
+            Add(ctx, "this-employee", new TimeOnly(10, 30));
+            Add(ctx, "another-employee", new TimeOnly(10, 30), employeeId: TestIds.Of(99));
+            await ctx.SaveChangesAsync();
+
+            var candidates = await QueryAsync(ctx, freedByAnyEmployee: true);
+
+            Assert.Equal(3, candidates.Count);
+        }
+
         [Theory]
         [InlineData(WaitlistStatus.Notified)]
         [InlineData(WaitlistStatus.Cancelled)]
@@ -209,14 +229,18 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Repositories
         /// on purpose: with <c>windowEnd ?? WindowEnd</c> the "no bound" case would silently
         /// query WITH the default bounds, and the test would pass by testing nothing.
         /// </param>
+        /// <param name="freedByAnyEmployee">
+        /// True to ask as an "any employee" hold would: no employee named at all (#351).
+        /// </param>
         private static Task<IReadOnlyList<WaitlistEntry>> QueryAsync(AgendiaDbContext ctx,
                                                                      bool unbounded = false,
+                                                                     bool freedByAnyEmployee = false,
                                                                      int maxCandidates = 10)
             => new WaitlistRepository(ctx).GetWaitingCandidatesForSlotAsync(
                 BusinessId, ServiceId, Day,
                 unbounded ? null : WindowEnd,
                 unbounded ? null : EarliestStart,
-                EmployeeId, maxCandidates);
+                freedByAnyEmployee ? null : EmployeeId, maxCandidates);
 
         private static async Task SeedAsync(AgendiaDbContext ctx)
         {

@@ -87,12 +87,6 @@ namespace MRC.Agendia.Application.Waitlist
         // it to the first who fits with a fresh hold.
         private async Task NotifyNextAsync(WaitlistEntry expired, CancellationToken cancellationToken)
         {
-            // GetWaitingCandidatesForSlotAsync matches "any employee" entries too, so an entry
-            // without an employee needs one to query with; there is none, and the capacity
-            // check below is what decides anyway.
-            if (expired.EmployeeId is not Guid employee)
-                return;
-
             // The window this hold was keeping, and everybody whose own slot overlaps it (#350).
             // Service comes loaded with the expired hold precisely for this.
             var freedStart = expired.Date.ToDateTime(expired.StartTime);
@@ -100,9 +94,15 @@ namespace MRC.Agendia.Application.Waitlist
             var (windowEnd, earliestStart) = WaitlistSlotWindow.OverlapBounds(
                 freedStart, freedStart.AddMinutes(duration), duration);
 
+            // An expiring "any employee" hold frees a seat of the BUSINESS, so every waiter for
+            // that slot is a candidate, whichever teacher they asked for - the query takes a null
+            // employee to mean exactly that (#351). This used to bail out here instead, which
+            // left the whole queue behind an "any employee" hold waiting for a turn that never
+            // came: the only other thing that notifies is a cancellation, and a slot nobody
+            // rebooked has none left to cancel.
             var candidates = await _repository.GetWaitingCandidatesForSlotAsync(
                 expired.BusinessId, expired.ServiceId, expired.Date, windowEnd, earliestStart,
-                employee, Math.Max(1, _options.NotifyCandidateLimit), cancellationToken);
+                expired.EmployeeId, Math.Max(1, _options.NotifyCandidateLimit), cancellationToken);
 
             // First one that FITS, not simply the first: a candidate whose own slot is still
             // blocked must not starve the ones behind it.

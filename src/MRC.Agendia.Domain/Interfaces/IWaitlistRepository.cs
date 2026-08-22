@@ -54,7 +54,12 @@ namespace MRC.Agendia.Domain.Interfaces
         /// <param name="date">Freed slot date.</param>
         /// <param name="windowEnd">Exclusive upper bound for StartTime (the end of the freed window), or null for none.</param>
         /// <param name="earliestStart">Exclusive lower bound for StartTime (freed start minus the service duration), or null for none.</param>
-        /// <param name="employeeId">Id of the employee whose slot was freed.</param>
+        /// <param name="employeeId">
+        /// Id of the employee whose slot was freed, or null when what was freed is a seat of the
+        /// BUSINESS - an "any employee" hold running out (#351). Naming an employee matches their
+        /// own waiters plus the "any employee" ones; naming nobody matches every waiter for that
+        /// slot, and the caller's capacity probe decides which of them actually fits.
+        /// </param>
         /// <param name="maxCandidates">Hard cap on rows returned: the caller re-checks capacity per candidate inside the booking lock.</param>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
         /// <returns>The matching Waiting entries (excluding soft-deleted participants), oldest first.</returns>
@@ -64,7 +69,7 @@ namespace MRC.Agendia.Domain.Interfaces
             DateOnly date,
             TimeOnly? windowEnd,
             TimeOnly? earliestStart,
-            Guid employeeId,
+            Guid? employeeId,
             int maxCandidates,
             CancellationToken cancellationToken = default);
 
