@@ -239,6 +239,13 @@ namespace MRC.Agendia.Tests.Integration.Waitlist
                 var held = await db.WaitlistEntries.SingleAsync(w => w.ClientUserId == anyTeacherWillDo.UserId);
                 Assert.Equal(WaitlistStatus.Notified, held.Status);
                 Assert.Null(held.EmployeeId);
+
+                // And the second one is STILL waiting at this point: one freed seat, one
+                // notification. Without this the final assert could not tell who notified them -
+                // the cancellation or the expiry, which is the whole subject of the test.
+                var stillQueued = await db.WaitlistEntries.SingleAsync(w => w.ClientUserId == wantsThisTeacher.UserId);
+                Assert.Equal(WaitlistStatus.Waiting, stillQueued.Status);
+
                 held.HoldUntil = DateTime.UtcNow.AddMinutes(-1);
                 await db.SaveChangesAsync();
             }
