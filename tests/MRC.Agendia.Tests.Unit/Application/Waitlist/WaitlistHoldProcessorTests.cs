@@ -42,9 +42,12 @@ namespace MRC.Agendia.Tests.Unit.Application.Waitlist
             _businessRepository.GetActiveByIdAsync(BusinessId, Arg.Any<CancellationToken>())
                 .Returns(new BusinessEntity { DefaultLanguage = "es" });
 
-            _sut = new WaitlistHoldProcessor(_repository, _availability, _businessRepository, _guard, _unitOfWork,
-                _clock, new WaitlistOptions(), NullLogger<WaitlistHoldProcessor>.Instance);
+            _sut = NewProcessor(new WaitlistOptions());
         }
+
+        private WaitlistHoldProcessor NewProcessor(WaitlistOptions options) => new(
+            _repository, _availability, _businessRepository, _guard, _unitOfWork,
+            _clock, options, NullLogger<WaitlistHoldProcessor>.Instance);
 
         [Fact]
         public async Task An_expired_hold_moves_the_slot_to_the_next_in_the_queue()
@@ -140,6 +143,29 @@ namespace MRC.Agendia.Tests.Unit.Application.Waitlist
 
             Assert.Equal(WaitlistStatus.Waiting, blocked.Status);
             Assert.Equal(WaitlistStatus.Notified, fits.Status);
+        }
+
+        /// <summary>
+        /// Same clamp as the notification on a freed appointment, and same reason to test it: a
+        /// zero in the config would become Take(0) and the sweep would expire holds without ever
+        /// passing the turn on - no notification, no error, nothing in the log.
+        /// </summary>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        public async Task An_absurd_candidate_limit_still_looks_at_one(int configured)
+        {
+            var sut = NewProcessor(new WaitlistOptions { NotifyCandidateLimit = configured });
+            var expired = Entry("client-1", WaitlistStatus.Notified, DateTime.UtcNow.AddMinutes(-1));
+            _repository.GetExpiredHoldsAsync(Arg.Any<DateTime>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+                .Returns(new List<WaitlistEntry> { expired });
+            Candidates();
+
+            await sut.ExpireDueHoldsAsync();
+
+            await _repository.Received(1).GetWaitingCandidatesForSlotAsync(
+                Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<DateOnly>(), Arg.Any<TimeOnly?>(),
+                Arg.Any<TimeOnly?>(), Arg.Any<Guid>(), 1, Arg.Any<CancellationToken>());
         }
 
         private void Candidates(params WaitlistEntry[] entries)
