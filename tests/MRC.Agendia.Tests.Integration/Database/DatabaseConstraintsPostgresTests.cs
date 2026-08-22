@@ -46,8 +46,63 @@ namespace MRC.Agendia.Tests.Integration.Database
             // IX_ScheduleOverride_BusinessId_Date is unique: a second override for the
             // same (business, date) violates it. This is the #188 scenario that the
             // InMemory suite could not catch.
+            //
+            // Saved through the RAW context on purpose: this one asserts the index exists at the
+            // database level. What the application gets out of that violation is a different
+            // question, and its own test right below goes through UnitOfWork for it (#344).
             db.ScheduleOverrides.Add(NewOverride(business.Id, date, "Duplicado"));
             await AssertUniqueViolationAsync(() => db.SaveChangesAsync());
+        }
+
+        /// <summary>
+        /// Of the three unique indexes in the model, UnitOfWork translated two. This one was
+        /// missing, so a check-then-insert race on an override - a double submit is enough - came
+        /// out as 500 INTERNAL_ERROR, while the very same operation answers 400 when it wins the
+        /// race. The typed exception already existed, was already mapped and already documented.
+        /// </summary>
+        [SkippableFact]
+        public async Task ScheduleOverride_DuplicateBusinessDate_ViaUnitOfWork_ThrowsTypedDomainException()
+        {
+            Skip.IfNot(_postgres.Available, "Docker/Postgres not available; constraints test skipped.");
+
+            await using var db = _postgres.CreateContext();
+            var business = await SeedBusinessAsync(db);
+            var unitOfWork = NewUnitOfWork(db);
+            var date = new DateOnly(2026, 12, 25);
+
+            db.ScheduleOverrides.Add(NewOverride(business.Id, date, "Navidad"));
+            await unitOfWork.Save();
+
+            db.ScheduleOverrides.Add(NewOverride(business.Id, date, "Duplicado"));
+            await Assert.ThrowsAsync<ScheduleOverrideConflictException>(() => unitOfWork.Save());
+        }
+
+        /// <summary>
+        /// Control for the translation: only the KNOWN constraints are turned into domain
+        /// exceptions. Anything else - here a duplicate primary key, also a 23505 - keeps coming
+        /// out raw, so the catch cannot quietly swallow a violation nobody has thought about.
+        /// </summary>
+        [SkippableFact]
+        public async Task AnUnknownUniqueViolation_IsNotSwallowed()
+        {
+            Skip.IfNot(_postgres.Available, "Docker/Postgres not available; constraints test skipped.");
+
+            var id = Guid.NewGuid();
+            await using (var seed = _postgres.CreateContext())
+            {
+                seed.Businesses.Add(new BusinessEntity { Id = id, IsActive = true, DefaultLanguage = "es" });
+                await seed.SaveChangesAsync();
+            }
+
+            await using var db = _postgres.CreateContext();
+            var unitOfWork = NewUnitOfWork(db);
+
+            db.Businesses.Add(new BusinessEntity { Id = id, IsActive = true, DefaultLanguage = "es" });
+
+            var ex = await Assert.ThrowsAsync<DbUpdateException>(() => unitOfWork.Save());
+            var pg = ex.InnerException as Npgsql.PostgresException;
+            Assert.NotNull(pg);
+            Assert.Equal(Npgsql.PostgresErrorCodes.UniqueViolation, pg!.SqlState);
         }
 
         [SkippableFact]
@@ -189,6 +244,9 @@ namespace MRC.Agendia.Tests.Integration.Database
         }
 
         // ----- helpers -----
+
+        private static UnitOfWork NewUnitOfWork(AgendiaDbContext db)
+            => new(db, new PendingCacheInvalidations(new MemoryCache(new MemoryCacheOptions())));
 
         private static async Task AssertUniqueViolationAsync(Func<Task> act)
         {

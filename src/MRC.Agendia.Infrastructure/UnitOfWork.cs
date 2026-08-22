@@ -15,6 +15,10 @@ namespace MRC.Agendia.Infrastructure
         // Filtered unique index that keeps a business to one default template (#307).
         private const string ScheduleTemplateOneDefaultIndexName = "IX_ScheduleTemplate_OneDefaultPerBusiness";
 
+        // Unique index that keeps a business to one schedule override per date (#344). It has
+        // been there since the beginning; what was missing was this half of the pattern.
+        private const string ScheduleOverrideOneDatePerBusinessIndexName = "IX_ScheduleOverride_BusinessId_Date";
+
         private readonly AgendiaDbContext _context;
         private readonly PendingCacheInvalidations _pendingInvalidations;
 
@@ -55,6 +59,8 @@ namespace MRC.Agendia.Infrastructure
                     throw new DuplicateWaitlistEntryException();
                 if (pg.ConstraintName == ScheduleTemplateOneDefaultIndexName)
                     throw new DuplicateDefaultScheduleTemplateException();
+                if (pg.ConstraintName == ScheduleOverrideOneDatePerBusinessIndexName)
+                    throw new ScheduleOverrideConflictException();
                 throw;
             }
         }

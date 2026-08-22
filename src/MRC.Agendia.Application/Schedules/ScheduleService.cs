@@ -138,7 +138,7 @@ namespace MRC.Agendia.Application.Schedules
             // One override per (business, date): pre-check for a clean 400 instead
             // of the raw 500 the unique index would otherwise surface.
             if (await _overrideRepository.GetByBusinessIdAndDateAsync(entity.BusinessId, entity.Date, cancellationToken) is not null)
-                throw new ScheduleOverrideConflictException("A schedule override already exists for that date in this business.");
+                throw new ScheduleOverrideConflictException();
 
             await _overrideRepository.AddAsync(entity, cancellationToken);
             await _unitOfWork.Save(cancellationToken);
@@ -159,7 +159,7 @@ namespace MRC.Agendia.Application.Schedules
             {
                 var conflicting = await _overrideRepository.GetByBusinessIdAndDateAsync(entity.BusinessId, dto.Date, cancellationToken);
                 if (conflicting is not null && conflicting.Id != entity.Id)
-                    throw new ScheduleOverrideConflictException("A schedule override already exists for that date in this business.");
+                    throw new ScheduleOverrideConflictException();
             }
 
             entity.Date = dto.Date;
