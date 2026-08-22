@@ -170,6 +170,54 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Authorization
                 () => sut.EnsureCanManageBusinessResourcesAsync(Business1Id));
         }
 
+        // #346: nothing here used to check that the business exists at all. An Admin returned
+        // before any query, so a businessId that does not exist reached the INSERT and came back
+        // as a 500 from the foreign key, and a soft-deleted one produced no error whatsoever.
+        // The employee branch matches on Employee.BusinessId alone and never joins Businesses,
+        // so it let a dead business through too.
+
+        [Fact]
+        public async Task ManageBusinessResources_Admin_BusinessDoesNotExist_ThrowsNotFound()
+        {
+            var (sut, _) = await BuildAsync(AsAdmin());
+            await Assert.ThrowsAsync<BusinessNotFoundException>(
+                () => sut.EnsureCanManageBusinessResourcesAsync(TestIds.Of(999_999)));
+        }
+
+        [Fact]
+        public async Task ManageBusinessResources_Admin_SoftDeletedBusiness_ThrowsNotFound()
+        {
+            var (sut, db) = await BuildAsync(AsAdmin());
+            await SoftDeleteBusiness1Async(db);
+
+            await Assert.ThrowsAsync<BusinessNotFoundException>(
+                () => sut.EnsureCanManageBusinessResourcesAsync(Business1Id));
+        }
+
+        [Fact]
+        public async Task ManageBusinessResources_EmployeeOfSoftDeletedBusiness_ThrowsNotFound()
+        {
+            // The staff of a business that was taken down keep their employee row, and the scope
+            // still carries its id, so this branch passed and let them hang new resources off it.
+            var (sut, db) = await BuildAsync(AsUser(EmployeeUserId), new RestrictedBusinessScope(Business1Id));
+            await SoftDeleteBusiness1Async(db);
+
+            await Assert.ThrowsAsync<BusinessNotFoundException>(
+                () => sut.EnsureCanManageBusinessResourcesAsync(Business1Id));
+        }
+
+        [Fact]
+        public async Task ManageBusinessResources_OwnerOfDifferentBusiness_RestrictedScope_StaysUnauthorized()
+        {
+            // The regression the existence check must NOT cause. Business 1 exists, it just is
+            // not theirs, so this stays a 403 - and it only does because the existence query
+            // drops the global filters: with them on, the scope would hide Business 1 from Owner
+            // 2 and the denial would turn into a 404 (the same reasoning as #292/#332).
+            var (sut, _) = await BuildAsync(AsUser(OtherOwnerUserId), new RestrictedBusinessScope(Business2Id));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(
+                () => sut.EnsureCanManageBusinessResourcesAsync(Business1Id));
+        }
+
         #endregion
 
         // ===================================================================
@@ -511,7 +559,7 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Authorization
             // The employee is alive; it is the BUSINESS that is soft-deleted, and the owner is
             // reached through the required navigation, so the INNER JOIN dropped the row anyway.
             var (sut, db) = await BuildAsync(AsUser(OwnerUserId));
-            await SoftDeleteAppointmentBusinessAsync(db);
+            await SoftDeleteBusiness1Async(db);
 
             await sut.EnsureCanCreateAppointmentAsync(ClientUserId, EmployeeActiveId);
         }
@@ -667,11 +715,12 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Authorization
         }
 
         /// <summary>
-        /// Soft-deletes the business itself, leaving its employees alive. Reaching the owner
+        /// Soft-deletes the business itself, leaving its employees alive: reaching the owner
         /// through the required Employee -&gt; Business navigation drops the row just the same,
-        /// so this is the second half of the same defect (#332).
+        /// so this is the second half of the same defect (#332). It is also the state in
+        /// which resources must stop being hung off the business (#346).
         /// </summary>
-        private static async Task SoftDeleteAppointmentBusinessAsync(AgendiaDbContext db)
+        private static async Task SoftDeleteBusiness1Async(AgendiaDbContext db)
         {
             var business = await db.Businesses.FirstAsync(b => b.Id == Business1Id);
             business.IsDeleted = true;

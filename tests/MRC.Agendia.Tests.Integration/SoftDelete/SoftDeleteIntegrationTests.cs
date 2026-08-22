@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using System.Net.Http.Json;
 using MRC.Agendia.Application.Appointments.DTO;
 using MRC.Agendia.Application.Services.DTO;
+using MRC.Agendia.Application.Schedules.DTO;
 using MRC.Agendia.Domain.Constants;
 using MRC.Agendia.Domain.Enums;
 using MRC.Agendia.Infrastructure;
@@ -111,6 +112,55 @@ namespace MRC.Agendia.Tests.Integration.SoftDelete
                 $"/api/businesses/{owner.Business.Id}/availability?date={date}&serviceId={service.Id}");
 
             Assert.Equal(HttpStatusCode.NotFound, get.StatusCode);
+        }
+
+        /// <summary>
+        /// The other half of #346, and the one that raised no error at all: a soft-deleted
+        /// business keeps its row, so the foreign key held and the schedule was simply created
+        /// hanging off a business the API no longer serves. This is the InMemory level on
+        /// purpose - no database semantics are in play, the check is pure authorization - while
+        /// the missing-business case needs a real Postgres to show its foreign key.
+        /// </summary>
+        [Fact]
+        public async Task CrearPlantillaDeHorario_SobreNegocioBorrado_Devuelve404_YNoCreaNada()
+        {
+            var owner = await RegisterOwnerAsync("sd-tpl");
+
+            var adminToken = NewAdminToken();
+            using (var del = new HttpRequestMessage(HttpMethod.Delete, $"/api/Business/{owner.Business.Id}"))
+            {
+                del.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+                (await _client.SendAsync(del)).EnsureSuccessStatusCode();
+            }
+
+            var dto = new CreateScheduleTemplateDto(
+                BusinessId: owner.Business.Id,
+                Name: "Horario de una academia dada de baja",
+                EffectiveFrom: new DateOnly(2036, 1, 1),
+                EffectiveTo: new DateOnly(2036, 12, 31),
+                IsDefault: true,
+                WeeklySlots: new List<CreateWeeklyTimeSlotDto>
+                {
+                    new(DayOfWeek.Monday, new TimeOnly(9, 0), new TimeOnly(13, 0), TimeSlotType.Regular),
+                });
+
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                $"/api/businesses/{owner.Business.Id}/schedules/templates")
+            {
+                Content = JsonContent.Create(dto)
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+
+            var response = await _client.SendAsync(request);
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            var error = await response.Content.ReadFromJsonAsync<ApiError>();
+            Assert.Equal("BUSINESS_NOT_FOUND", error!.Code);
+
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AgendiaDbContext>();
+            Assert.Empty(await db.ScheduleTemplates.Where(t => t.BusinessId == owner.Business.Id).ToListAsync());
         }
 
         [Fact]

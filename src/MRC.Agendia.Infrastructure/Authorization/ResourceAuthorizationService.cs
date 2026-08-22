@@ -52,6 +52,8 @@ namespace MRC.Agendia.Infrastructure.Authorization
         /// <inheritdoc />
         public async Task EnsureCanManageBusinessResourcesAsync(Guid businessId, CancellationToken cancellationToken = default)
         {
+            await EnsureBusinessExistsAsync(businessId, cancellationToken);
+
             if (_currentUser.IsInRole(Roles.Admin)) return;
             var userId = RequireUserId();
 
@@ -68,6 +70,42 @@ namespace MRC.Agendia.Infrastructure.Authorization
             if (isEmployee) return;
 
             throw new UnauthorizedAccessException("You do not have permission to manage this business's resources.");
+        }
+
+        /// <summary>The business a resource is about to be hung off has to exist and be alive (#346).</summary>
+        /// <remarks>
+        /// The handlers that call <see cref="EnsureCanManageBusinessResourcesAsync"/> take the
+        /// business id straight from the request, and nothing downstream questioned it: an Admin
+        /// - which is also what the M2M provisioning token carries - returned before any query at
+        /// all, so a stale id travelled to the INSERT and came back as an untranslated
+        /// foreign-key violation, a 500 where the input deserved a 404. A SOFT-DELETED business
+        /// was worse: the row is still there, so the foreign key held and no error was raised
+        /// anywhere - the schedule simply ended up hanging off a business the API no longer
+        /// serves. The owner branch would have caught that one on its own, but the employee
+        /// branch never joins Businesses, so the staff of a business that was taken down went
+        /// through too.
+        ///
+        /// <para>The Ensure* methods that reach the check with an id resolved from a child row
+        /// (service, template, override, series) pay for it as well, and that is deliberate: a
+        /// soft-deleted business already answers 404 on its own endpoints
+        /// (<c>Availability_DeNegocioBorrado_Devuelve404</c>), so managing its leftovers should
+        /// not be the one thing that still works.</para>
+        ///
+        /// <para>The query drops the global filters and re-states soft delete by hand, the #292
+        /// pattern, because the business scope is part of those filters: with them on, another
+        /// tenant's business would not "exist" for an Owner and their 403 would silently become a
+        /// 404. Existence first, ownership second - so a business that exists and is not yours
+        /// stays a 403, which is what <c>ScheduleCrossTenantTests</c> pins down.</para>
+        /// </remarks>
+        private async Task EnsureBusinessExistsAsync(Guid businessId, CancellationToken cancellationToken)
+        {
+            var exists = await _context.Businesses
+                .AsNoTracking()
+                .IgnoreQueryFilters()
+                .AnyAsync(b => b.Id == businessId && !b.IsDeleted, cancellationToken);
+
+            if (!exists)
+                throw new BusinessNotFoundException(businessId);
         }
 
         // ---------- EMPLOYEE ----------
