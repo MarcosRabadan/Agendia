@@ -201,11 +201,77 @@ namespace MRC.Agendia.Tests.Integration.Waitlist
             Assert.Equal(1, announced);
         }
 
+        /// <summary>
+        /// An "any employee" hold running out, end to end (#351). The sweep used to walk away
+        /// without looking for anybody - it had no employee to query with - so the whole queue
+        /// behind it waited for a turn that never came. Nothing else would notify that slot again:
+        /// the only other trigger is a cancellation, and a slot nobody rebooked has none left.
+        ///
+        /// <para>Also the case that matters most: the seat freed belongs to the BUSINESS, so it
+        /// can go to somebody who asked for a particular teacher - which is what the query filter
+        /// had to stop ruling out, and what the capacity probe is there to decide.</para>
+        /// </summary>
+        [SkippableFact]
+        public async Task An_expired_any_employee_hold_passes_the_turn_on()
+        {
+            Skip.IfNot(_factory.Available, "Docker/Postgres not available; test skipped.");
+            await _factory.ResetDatabaseAsync();
+
+            var client = _factory.CreateClient();
+            var setup = await BookableBusinessFactory.CreateAsync(client, _factory.Services, "pg-wl-any", Year, durationMinutes: 60);
+            var anyTeacherWillDo = TestProvisioning.ProvisionClient("pg-wl-any-1");
+            var wantsThisTeacher = TestProvisioning.ProvisionClient("pg-wl-any-2");
+
+            var appointment = await BookAsync(client, setup, SlotTime);
+
+            // First in the queue asks for whoever; second names the teacher, half an hour later.
+            Assert.Equal(HttpStatusCode.OK,
+                (await JoinAsync(client, anyTeacherWillDo.Token, setup, SlotTime, anyEmployee: true)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK,
+                (await JoinAsync(client, wantsThisTeacher.Token, setup, new TimeOnly(10, 30))).StatusCode);
+
+            (await BookableBusinessFactory.SendAsync(client, HttpMethod.Delete,
+                $"/api/Appointment/{appointment.Id}", setup.OwnerToken)).EnsureSuccessStatusCode();
+
+            // The first one gets the hold and lets it run out without booking.
+            await using (var db = _factory.CreateDbContext())
+            {
+                var held = await db.WaitlistEntries.SingleAsync(w => w.ClientUserId == anyTeacherWillDo.UserId);
+                Assert.Equal(WaitlistStatus.Notified, held.Status);
+                Assert.Null(held.EmployeeId);
+                held.HoldUntil = DateTime.UtcNow.AddMinutes(-1);
+                await db.SaveChangesAsync();
+            }
+
+            using (var scope = _factory.Services.CreateScope())
+            {
+                var processor = scope.ServiceProvider.GetRequiredService<WaitlistHoldProcessor>();
+                Assert.Equal(1, await processor.ExpireDueHoldsAsync());
+            }
+
+            await using var check = _factory.CreateDbContext();
+            var expired = await check.WaitlistEntries.SingleAsync(w => w.ClientUserId == anyTeacherWillDo.UserId);
+            var next = await check.WaitlistEntries.SingleAsync(w => w.ClientUserId == wantsThisTeacher.UserId);
+
+            Assert.Equal(WaitlistStatus.Expired, expired.Status);
+            Assert.Equal(WaitlistStatus.Notified, next.Status);
+            Assert.NotNull(next.HoldUntil);
+        }
+
         // ----- Helpers -----
 
-        private static Task<HttpResponseMessage> JoinAsync(HttpClient client, string token, BookableBusiness setup, TimeOnly at)
+        /// <param name="anyEmployee">
+        /// True to queue for whoever offers the class (EmployeeId null). A flag and not a nullable
+        /// id, so "not specified" and "explicitly nobody" cannot be confused.
+        /// </param>
+        private static Task<HttpResponseMessage> JoinAsync(HttpClient client,
+                                                           string token,
+                                                           BookableBusiness setup,
+                                                           TimeOnly at,
+                                                           bool anyEmployee = false)
             => BookableBusinessFactory.SendAsync(client, HttpMethod.Post, "/api/waitlist", token,
-                new JoinWaitlistDto(setup.BusinessId, setup.Service.Id, SlotDate, at, setup.EmployeeId));
+                new JoinWaitlistDto(setup.BusinessId, setup.Service.Id, SlotDate, at,
+                    anyEmployee ? null : setup.EmployeeId));
 
         private static async Task<AppointmentDto> BookAsync(HttpClient client, BookableBusiness setup, TimeOnly at)
         {

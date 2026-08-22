@@ -279,7 +279,7 @@ namespace MRC.Agendia.Tests.Unit.Application.Waitlist
 
             await _repository.Received(1).GetWaitingCandidatesForSlotAsync(
                 Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<DateOnly>(), Arg.Any<TimeOnly?>(),
-                Arg.Any<TimeOnly?>(), Arg.Any<Guid>(), 2, Arg.Any<CancellationToken>());
+                Arg.Any<TimeOnly?>(), Arg.Any<Guid?>(), 2, Arg.Any<CancellationToken>());
         }
 
         [Theory]
@@ -298,7 +298,7 @@ namespace MRC.Agendia.Tests.Unit.Application.Waitlist
 
             await _repository.Received(1).GetWaitingCandidatesForSlotAsync(
                 Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<DateOnly>(), Arg.Any<TimeOnly?>(),
-                Arg.Any<TimeOnly?>(), Arg.Any<Guid>(), 1, Arg.Any<CancellationToken>());
+                Arg.Any<TimeOnly?>(), Arg.Any<Guid?>(), 1, Arg.Any<CancellationToken>());
         }
 
         [Fact]
@@ -348,7 +348,7 @@ namespace MRC.Agendia.Tests.Unit.Application.Waitlist
         private void Candidates(params WaitlistEntry[] entries)
             => _repository.GetWaitingCandidatesForSlotAsync(
                     Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<DateOnly>(), Arg.Any<TimeOnly?>(),
-                    Arg.Any<TimeOnly?>(), Arg.Any<Guid>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+                    Arg.Any<TimeOnly?>(), Arg.Any<Guid?>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
                 .Returns(entries);
 
         private static WaitlistEntry Waiting(Guid id, TimeOnly startTime) => new()

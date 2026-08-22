@@ -33,7 +33,7 @@ namespace MRC.Agendia.Infrastructure.Repositories
             DateOnly date,
             TimeOnly? windowEnd,
             TimeOnly? earliestStart,
-            Guid employeeId,
+            Guid? employeeId,
             int maxCandidates,
             CancellationToken cancellationToken = default)
             // IgnoreQueryFilters + explicit liveness: never notify for a service that
@@ -48,7 +48,9 @@ namespace MRC.Agendia.Infrastructure.Repositories
                     // Overlap with the freed window, as two bounds on StartTime (#350).
                     && (windowEnd == null || w.StartTime < windowEnd)
                     && (earliestStart == null || w.StartTime > earliestStart)
-                    && (w.EmployeeId == null || w.EmployeeId == employeeId)
+                    // No employee named means a seat of the BUSINESS was freed, so nobody is
+                    // filtered out by which teacher they asked for (#351).
+                    && (employeeId == null || w.EmployeeId == null || w.EmployeeId == employeeId)
                     && !w.Service.IsDeleted)
                 .OrderBy(w => w.CreatedAt)
                 .Take(maxCandidates)
