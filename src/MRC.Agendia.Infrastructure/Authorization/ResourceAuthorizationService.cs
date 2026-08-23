@@ -38,6 +38,8 @@ namespace MRC.Agendia.Infrastructure.Authorization
         /// <inheritdoc />
         public async Task EnsureCanManageBusinessAsync(Guid businessId, CancellationToken cancellationToken = default)
         {
+            await EnsureBusinessExistsAsync(businessId, cancellationToken);
+
             if (_currentUser.IsInRole(Roles.Admin)) return;
             var userId = RequireUserId();
 
@@ -84,7 +86,7 @@ namespace MRC.Agendia.Infrastructure.Authorization
             throw new UnauthorizedAccessException("You do not have permission to manage this business's resources.");
         }
 
-        /// <summary>The business a resource is about to be hung off has to exist and be alive (#346).</summary>
+        /// <summary>The business being operated on has to exist and be alive (#346).</summary>
         /// <remarks>
         /// The handlers that call <see cref="EnsureCanManageBusinessResourcesAsync"/> take the
         /// business id straight from the request, and nothing downstream questioned it: an Admin
@@ -106,6 +108,13 @@ namespace MRC.Agendia.Infrastructure.Authorization
         /// DO pay for the check: no equivalent decision was ever made for them, and a
         /// soft-deleted business already answers 404 on its own endpoints
         /// (<c>Availability_DeNegocioBorrado_Devuelve404</c>).</para>
+        ///
+        /// <para>The same hole sat in <see cref="EnsureCanManageBusinessAsync"/>, the sibling that
+        /// guards the business itself. <c>PUT /api/Business</c> was saved downstream by
+        /// <c>BusinessService.UpdateAsync</c>, but <c>PUT .../cancellation-policy</c> was not: a
+        /// stale id produced the very same 500, and on a soft-deleted business the tiers were
+        /// written silently - and SURVIVED the restore, so a reopened academy came back governed
+        /// by a policy written while it was down (#365).</para>
         ///
         /// <para>The query drops the global filters and re-states soft delete by hand, the #292
         /// pattern, because the business scope is part of those filters: with them on, another

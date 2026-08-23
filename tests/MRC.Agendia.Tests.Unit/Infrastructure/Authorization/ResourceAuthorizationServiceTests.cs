@@ -109,6 +109,37 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Authorization
                 () => sut.EnsureCanManageBusinessAsync(Business1Id));
         }
 
+        // #365: the twin of #346, in the method that guards the business itself. PUT /api/Business
+        // was saved downstream by BusinessService, but PUT .../cancellation-policy was not.
+
+        [Fact]
+        public async Task ManageBusiness_Admin_BusinessDoesNotExist_ThrowsNotFound()
+        {
+            var (sut, _) = await BuildAsync(AsAdmin());
+            await Assert.ThrowsAsync<BusinessNotFoundException>(
+                () => sut.EnsureCanManageBusinessAsync(TestIds.Of(999_999)));
+        }
+
+        [Fact]
+        public async Task ManageBusiness_Admin_SoftDeletedBusiness_ThrowsNotFound()
+        {
+            var (sut, db) = await BuildAsync(AsAdmin());
+            await SoftDeleteBusiness1Async(db);
+
+            await Assert.ThrowsAsync<BusinessNotFoundException>(
+                () => sut.EnsureCanManageBusinessAsync(Business1Id));
+        }
+
+        [Fact]
+        public async Task ManageBusiness_DifferentOwner_RestrictedScope_StaysUnauthorized()
+        {
+            // Same regression as on the resources method: the business exists, it just is not
+            // theirs, so it stays a 403 - and only because the existence query drops the filters.
+            var (sut, _) = await BuildAsync(AsUser(OtherOwnerUserId), new RestrictedBusinessScope(Business2Id));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(
+                () => sut.EnsureCanManageBusinessAsync(Business1Id));
+        }
+
         #endregion
 
         // ===================================================================

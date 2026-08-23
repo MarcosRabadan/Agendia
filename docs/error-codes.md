@@ -58,22 +58,22 @@ El mapeo vive en `ExceptionHandlingMiddleware`. Las excepciones tipadas heredan 
 | `SCHEDULE_OVERRIDE_NOT_FOUND` | `ScheduleOverrideNotFoundException` |
 | `HOLIDAY_NOT_FOUND` | `HolidayNotFoundException` |
 
-> **`BUSINESS_NOT_FOUND` cubre también colgar un recurso de un negocio (#346).** Los endpoints
-> que reciben el `businessId` en la petición (`POST` de plantilla/excepción/generación de
-> horario, preview, alta de empleado o de servicio, estadísticas, aviso de retraso, listado de
-> citas por rango) y el `PUT`/`DELETE` de servicio, plantilla y excepción comprueban que el
-> negocio **exista y no esté dado de baja**. Antes no lo comprobaba nadie: para un `Admin` —y el
-> token M2M lleva rol `Admin`, así que es el camino del aprovisionamiento— un `businessId`
-> inexistente llegaba al INSERT y salía como **500** por violación de clave ajena, y uno
-> soft-deleted no daba error ninguno y dejaba el recurso huérfano. La distinción con el 403 se
-> mantiene: **404 si el negocio no existe, 403 si existe y no es tuyo.**
+> **`BUSINESS_NOT_FOUND` cubre también operar sobre un negocio y colgarle recursos (#346, #365).**
+> Los endpoints que reciben el `businessId` en la petición (`POST` de plantilla/excepción/
+> generación de horario, preview, alta de empleado o de servicio, estadísticas, aviso de retraso,
+> listado de citas por rango), el `PUT`/`DELETE` de servicio, plantilla y excepción, y el
+> `PUT` de negocio y de política de cancelación comprueban que el negocio **exista y no esté dado
+> de baja**. Antes no lo comprobaba nadie: para un `Admin` —y el token M2M lleva rol `Admin`, así
+> que es el camino del aprovisionamiento— un `businessId` inexistente llegaba al INSERT y salía
+> como **500** por violación de clave ajena, y uno soft-deleted no daba error ninguno y dejaba el
+> recurso huérfano. En la política de cancelación ese huérfano además **sobrevivía al restore**,
+> así que un negocio reabierto volvía regido por tramos escritos mientras estaba de baja. La
+> distinción con el 403 se mantiene: **404 si el negocio no existe, 403 si existe y no es tuyo.**
 >
-> **Dos excepciones, y las dos a propósito.** Las operaciones sobre una **serie** de citas no lo
-> comprueban (#365): una cita sobrevive a que sus padres estén soft-deleted por decisión de
-> #292/#332, y exigirlo aquí dejaba cancelar las clases una a una pero no la clase semanal
-> entera. Y `PUT /api/businesses/{id}/cancellation-policy` **no lo comprueba todavía**: entra por
-> otro método de autorización y sigue devolviendo 500 con un `businessId` inexistente, pendiente
-> de su propia issue.
+> **Una excepción, a propósito.** Las operaciones sobre una **serie** de citas no lo comprueban
+> (#365): una cita sobrevive a que sus padres estén soft-deleted por decisión de #292/#332, y
+> exigirlo aquí dejaba cancelar las clases una a una pero no la clase semanal entera. Ahí el
+> `businessId` se resuelve de una cita que existe, así que no hay id obsoleto que atrapar.
 
 ## Dominio — reglas de negocio (400)
 

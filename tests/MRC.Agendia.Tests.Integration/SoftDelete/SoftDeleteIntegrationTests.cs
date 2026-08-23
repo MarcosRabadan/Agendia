@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using System.Net.Http.Json;
 using MRC.Agendia.Application.Appointments.DTO;
+using MRC.Agendia.Application.Business.DTO;
 using MRC.Agendia.Application.Services.DTO;
 using MRC.Agendia.Application.Schedules.DTO;
 using MRC.Agendia.Domain.Constants;
@@ -151,6 +152,44 @@ namespace MRC.Agendia.Tests.Integration.SoftDelete
             using var scope = _factory.Services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AgendiaDbContext>();
             Assert.Empty(await db.ScheduleTemplates.Where(t => t.BusinessId == owner.Business.Id).ToListAsync());
+        }
+
+        /// <summary>
+        /// The twin of the test above, on the method that guards the business itself (#365).
+        /// This half raised no error at all: the row survives a soft delete, so the foreign key
+        /// held and the tiers were written against an academy the API no longer serves - and they
+        /// SURVIVED a later restore, so a reopened business came back governed by a policy set
+        /// while it was down. Those tiers are read without filters when a class is cancelled, so
+        /// they ruled real cancellations.
+        /// </summary>
+        [Fact]
+        public async Task ReemplazarPoliticaDeCancelacion_SobreNegocioBorrado_Devuelve404_YNoEscribeNada()
+        {
+            var owner = await RegisterOwnerAsync("sd-policy");
+            await DeleteBusinessAsync(owner.Business.Id);
+
+            var dto = new UpdateCancellationPolicyDto(new List<CancellationPolicyTierDto>
+            {
+                new(MinHoursBefore: 0, PenaltyKind: CancellationPenaltyKind.Percentage, PenaltyValue: 50m),
+            });
+
+            using var request = new HttpRequestMessage(
+                HttpMethod.Put,
+                $"/api/businesses/{owner.Business.Id}/cancellation-policy")
+            {
+                Content = JsonContent.Create(dto)
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", NewAdminToken());
+
+            var response = await _client.SendAsync(request);
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            var error = await response.Content.ReadFromJsonAsync<ApiError>();
+            Assert.Equal("BUSINESS_NOT_FOUND", error!.Code);
+
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AgendiaDbContext>();
+            Assert.Empty(await db.CancellationPolicyTiers.Where(t => t.BusinessId == owner.Business.Id).ToListAsync());
         }
 
         [Fact]
