@@ -100,12 +100,7 @@ namespace MRC.Agendia.Tests.Integration.SoftDelete
             var owner = await RegisterOwnerAsync("sd-avail");
             var service = await CreateServiceAsAsync(owner);
 
-            var adminToken = NewAdminToken();
-            using (var del = new HttpRequestMessage(HttpMethod.Delete, $"/api/Business/{owner.Business.Id}"))
-            {
-                del.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
-                (await _client.SendAsync(del)).EnsureSuccessStatusCode();
-            }
+            await DeleteBusinessAsync(owner.Business.Id);
 
             var date = DateTime.UtcNow.Date.AddDays(1).ToString("yyyy-MM-dd");
             var get = await _client.GetAsync(
@@ -126,12 +121,7 @@ namespace MRC.Agendia.Tests.Integration.SoftDelete
         {
             var owner = await RegisterOwnerAsync("sd-tpl");
 
-            var adminToken = NewAdminToken();
-            using (var del = new HttpRequestMessage(HttpMethod.Delete, $"/api/Business/{owner.Business.Id}"))
-            {
-                del.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
-                (await _client.SendAsync(del)).EnsureSuccessStatusCode();
-            }
+            await DeleteBusinessAsync(owner.Business.Id);
 
             var dto = new CreateScheduleTemplateDto(
                 BusinessId: owner.Business.Id,
@@ -150,7 +140,7 @@ namespace MRC.Agendia.Tests.Integration.SoftDelete
             {
                 Content = JsonContent.Create(dto)
             };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", NewAdminToken());
 
             var response = await _client.SendAsync(request);
 
@@ -341,6 +331,45 @@ namespace MRC.Agendia.Tests.Integration.SoftDelete
         }
 
         /// <summary>
+        /// And the same when it is the BUSINESS that is soft-deleted, not the employee (#365).
+        /// The series lookup drops the query filters on purpose (#292/#332) so a booking outlives
+        /// its parents; the existence check that #346 added to the shared authorization method
+        /// undid that on the very next line. The asymmetry was visible from outside: these very
+        /// classes could still be cancelled ONE AT A TIME through PUT /api/Appointment/{id},
+        /// which never consults the business, but not as a series.
+        /// </summary>
+        [Fact]
+        public async Task Serie_DeNegocioBorrado_SigueGestionablePorElNegocio()
+        {
+            var setup = await BookableBusinessFactory.CreateAsync(_client, _factory.Services, "sd-series-biz", SeriesYear);
+
+            var seriesResponse = await BookableBusinessFactory.SendAsync(_client, HttpMethod.Post,
+                "/api/Appointment/series", setup.OwnerToken,
+                new CreateAppointmentSeriesDto(
+                    ClientUserId: setup.ClientUserId,
+                    EmployeeId: setup.EmployeeId,
+                    ServiceId: setup.Service.Id,
+                    StartTime: new TimeOnly(16, 0),
+                    Frequency: RecurrenceFrequency.Weekly,
+                    Interval: 1,
+                    DaysOfWeek: new[] { SeriesDay.DayOfWeek },
+                    DayOfMonth: null,
+                    StartDate: SeriesDay,
+                    UntilDate: SeriesDay.AddDays(7),
+                    Notes: null));
+            seriesResponse.EnsureSuccessStatusCode();
+            var series = await seriesResponse.Content.ReadFromJsonAsync<AppointmentSeriesResultDto>();
+            Assert.Equal(2, series!.Created.Count);
+
+            await DeleteBusinessAsync(setup.Owner.Business.Id);
+
+            var cancel = await BookableBusinessFactory.SendAsync(_client, HttpMethod.Post,
+                $"/api/Appointment/series/{series.SeriesId}/cancel", setup.OwnerToken);
+
+            Assert.Equal(HttpStatusCode.OK, cancel.StatusCode);
+        }
+
+        /// <summary>
         /// Control for the fix above: dropping the query filters must NOT start telling a
         /// stranger that someone else's appointment exists. Cross-tenant stays a 404 (the R7
         /// convention), not a 403.
@@ -470,6 +499,14 @@ namespace MRC.Agendia.Tests.Integration.SoftDelete
             var stored = await db.Appointments.AsNoTracking().IgnoreQueryFilters()
                 .FirstAsync(a => a.Id == appointmentId);
             return stored.Status;
+        }
+
+        /// <summary>Takes the business down as an Admin would, leaving its children alive.</summary>
+        private async Task DeleteBusinessAsync(Guid businessId)
+        {
+            using var del = new HttpRequestMessage(HttpMethod.Delete, $"/api/Business/{businessId}");
+            del.Headers.Authorization = new AuthenticationHeaderValue("Bearer", NewAdminToken());
+            (await _client.SendAsync(del)).EnsureSuccessStatusCode();
         }
 
         private async Task DeleteEmployeeAsync(BookableBusiness setup)

@@ -53,7 +53,19 @@ namespace MRC.Agendia.Infrastructure.Authorization
         public async Task EnsureCanManageBusinessResourcesAsync(Guid businessId, CancellationToken cancellationToken = default)
         {
             await EnsureBusinessExistsAsync(businessId, cancellationToken);
+            await EnsureCallerIsStaffOfBusinessAsync(businessId, cancellationToken);
+        }
 
+        /// <summary>The permission half alone, for a business already known to exist.</summary>
+        /// <remarks>
+        /// Split out from <see cref="EnsureCanManageBusinessResourcesAsync"/> so that
+        /// <see cref="EnsureCanManageAppointmentSeriesAsync"/> can ask for the permission without
+        /// the existence check (#365). Everything that reaches THIS method directly has resolved
+        /// the business id from a row that exists, so re-checking buys nothing and costs a
+        /// decision that was already made elsewhere.
+        /// </remarks>
+        private async Task EnsureCallerIsStaffOfBusinessAsync(Guid businessId, CancellationToken cancellationToken)
+        {
             if (_currentUser.IsInRole(Roles.Admin)) return;
             var userId = RequireUserId();
 
@@ -85,17 +97,23 @@ namespace MRC.Agendia.Infrastructure.Authorization
         /// branch never joins Businesses, so the staff of a business that was taken down went
         /// through too.
         ///
-        /// <para>The Ensure* methods that reach the check with an id resolved from a child row
-        /// (service, template, override, series) pay for it as well, and that is deliberate: a
+        /// <para>Appointments are the deliberate exception, and the reason
+        /// <see cref="EnsureCallerIsStaffOfBusinessAsync"/> exists: a booking outlives its
+        /// soft-deleted parents by decision (#292/#332), so <c>EnsureCanManageAppointmentAsync</c>
+        /// never consults the business at all. Applying the check to SERIES made the two disagree
+        /// - the classes of a business that had been taken down could be cancelled one at a time
+        /// but not as a weekly series, which answered 404 (#365). Service, template and override
+        /// DO pay for the check: no equivalent decision was ever made for them, and a
         /// soft-deleted business already answers 404 on its own endpoints
-        /// (<c>Availability_DeNegocioBorrado_Devuelve404</c>), so managing its leftovers should
-        /// not be the one thing that still works.</para>
+        /// (<c>Availability_DeNegocioBorrado_Devuelve404</c>).</para>
         ///
         /// <para>The query drops the global filters and re-states soft delete by hand, the #292
         /// pattern, because the business scope is part of those filters: with them on, another
         /// tenant's business would not "exist" for an Owner and their 403 would silently become a
         /// 404. Existence first, ownership second - so a business that exists and is not yours
-        /// stays a 403, which is what <c>ScheduleCrossTenantTests</c> pins down.</para>
+        /// stays a 403, which is what <c>ScheduleCrossTenantTests</c> pins down. Note it checks
+        /// <c>IsDeleted</c> and NOT <c>IsActive</c> on purpose: a paused business must still be
+        /// configurable so it can be reopened.</para>
         /// </remarks>
         private async Task EnsureBusinessExistsAsync(Guid businessId, CancellationToken cancellationToken)
         {
@@ -294,7 +312,11 @@ namespace MRC.Agendia.Infrastructure.Authorization
         public async Task EnsureCanManageAppointmentSeriesAsync(Guid seriesId, CancellationToken cancellationToken = default)
         {
             // Resolve the owning business from any (live) appointment of the series.
-            // Doubles as an existence check: an empty series is a 404.
+            // Doubles as an existence check: an empty series is a 404. The query deliberately
+            // drops the filters (#292), so the series stays reachable when its parents are
+            // soft-deleted - which is why the staff-only check follows: running the #346
+            // existence check here would undo that on the very next line, and the business id
+            // came from a real row anyway, so there is nothing stale to catch (#365).
             var businessId = await AppointmentsForAuthorization()
                 .Where(a => a.SeriesId == seriesId)
                 .Select(a => (Guid?)a.Employee.BusinessId)
@@ -303,7 +325,7 @@ namespace MRC.Agendia.Infrastructure.Authorization
             if (businessId is null)
                 throw new AppointmentSeriesNotFoundException(seriesId);
 
-            await EnsureCanManageBusinessResourcesAsync(businessId.Value, cancellationToken);
+            await EnsureCallerIsStaffOfBusinessAsync(businessId.Value, cancellationToken);
         }
 
         // ---------- BUSINESS-SCOPED RESOURCES (with id lookup) ----------

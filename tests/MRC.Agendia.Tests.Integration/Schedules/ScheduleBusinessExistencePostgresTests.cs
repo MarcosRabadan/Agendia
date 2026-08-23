@@ -12,13 +12,14 @@ namespace MRC.Agendia.Tests.Integration.Schedules
     /// <summary>
     /// A schedule may only be hung off a business that exists (#346).
     ///
-    /// Runs against a REAL PostgreSQL because that is the only level where the defect is
-    /// visible: the InMemory provider does not enforce foreign keys, so creating a template
-    /// with a made-up businessId succeeds there and a test written at the default level would
-    /// report a false green. On Postgres the INSERT hit
+    /// This is the level that reproduces the SYMPTOM THAT WAS REPORTED, not the level needed
+    /// to detect the defect: on Postgres the INSERT hit
     /// FK_ScheduleTemplates_Businesses_BusinessId, and UnitOfWork only translates uniqueness
     /// violations (23505), so the foreign-key one (23503) surfaced as a raw DbUpdateException
-    /// and the middleware's catch-all turned it into a 500.
+    /// that the middleware's catch-all turned into a 500. Detection alone is covered one level
+    /// down by <c>SoftDeleteIntegrationTests</c>: InMemory does not enforce foreign keys, so
+    /// without the fix it answers 201 with an orphan row - a red for a test that asserts 404,
+    /// not a false green (#365 corrected the earlier claim here).
     ///
     /// Only an Admin - or the M2M provisioning token, which carries the Admin role - can reach
     /// this: Owner and Employee callers are denied earlier, which is why it went unnoticed.
@@ -43,6 +44,11 @@ namespace MRC.Agendia.Tests.Integration.Schedules
 
             var client = _factory.CreateClient();
             var adminToken = TestTokenFactory.Create($"admin-{Guid.NewGuid():N}", Roles.Admin);
+
+            // A live business that is NOT the target. Without it the database is empty, and
+            // "this business does not exist" would be indistinguishable from "no business
+            // exists": the check would still pass while matching on the wrong thing (#365).
+            await TestProvisioning.ProvisionOwnerAsync(client, "pg-bystander");
             var missingBusinessId = Guid.NewGuid();
 
             var dto = new CreateScheduleTemplateDto(
@@ -72,7 +78,7 @@ namespace MRC.Agendia.Tests.Integration.Schedules
 
             // The request must die at authorization, well before the INSERT that used to fail.
             await using var db = _factory.CreateDbContext();
-            Assert.Empty(await db.ScheduleTemplates.ToListAsync());
+            Assert.Empty(await db.ScheduleTemplates.Where(t => t.BusinessId == missingBusinessId).ToListAsync());
         }
     }
 }
