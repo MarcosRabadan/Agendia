@@ -58,6 +58,15 @@ El mapeo vive en `ExceptionHandlingMiddleware`. Las excepciones tipadas heredan 
 | `SCHEDULE_OVERRIDE_NOT_FOUND` | `ScheduleOverrideNotFoundException` |
 | `HOLIDAY_NOT_FOUND` | `HolidayNotFoundException` |
 
+> **`BUSINESS_NOT_FOUND` cubre también colgar un recurso de un negocio (#346).** Todo endpoint
+> que opera sobre recursos de un negocio (`POST` de plantilla/excepción/generación de horario,
+> alta de empleado o de servicio, preview, estadísticas, aviso de retraso) comprueba primero que
+> el negocio **exista y no esté dado de baja**. Antes no lo comprobaba nadie: para un `Admin` —y
+> el token M2M lleva rol `Admin`, así que es el camino del aprovisionamiento— un `businessId`
+> inexistente llegaba al INSERT y salía como **500** por violación de clave ajena, y uno
+> soft-deleted no daba error ninguno y dejaba el recurso huérfano. La distinción con el 403 se
+> mantiene: **404 si el negocio no existe, 403 si existe y no es tuyo.**
+
 ## Dominio — reglas de negocio (400)
 
 | Code | Excepción | Cuándo |
