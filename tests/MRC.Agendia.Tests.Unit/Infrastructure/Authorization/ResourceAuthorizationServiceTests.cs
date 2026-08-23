@@ -39,6 +39,7 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Authorization
         private static readonly Guid EmployeeOtherBusinessId = TestIds.Of(20);
         private static readonly Guid Service1Id = TestIds.Of(1000);
         private static readonly Guid Appointment1Id = TestIds.Of(10000);
+        private static readonly Guid Series1Id = TestIds.Of(20000);
         private static readonly Guid ScheduleTemplate1Id = TestIds.Of(200);
         private static readonly Guid ScheduleOverride1Id = TestIds.Of(300);
 
@@ -104,6 +105,37 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Authorization
         public async Task ManageBusiness_Stranger_Throws()
         {
             var (sut, _) = await BuildAsync(AsUser(StrangerUserId));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(
+                () => sut.EnsureCanManageBusinessAsync(Business1Id));
+        }
+
+        // #365: the twin of #346, in the method that guards the business itself. PUT /api/Business
+        // was saved downstream by BusinessService, but PUT .../cancellation-policy was not.
+
+        [Fact]
+        public async Task ManageBusiness_Admin_BusinessDoesNotExist_ThrowsNotFound()
+        {
+            var (sut, _) = await BuildAsync(AsAdmin());
+            await Assert.ThrowsAsync<BusinessNotFoundException>(
+                () => sut.EnsureCanManageBusinessAsync(TestIds.Of(999_999)));
+        }
+
+        [Fact]
+        public async Task ManageBusiness_Admin_SoftDeletedBusiness_ThrowsNotFound()
+        {
+            var (sut, db) = await BuildAsync(AsAdmin());
+            await SoftDeleteBusiness1Async(db);
+
+            await Assert.ThrowsAsync<BusinessNotFoundException>(
+                () => sut.EnsureCanManageBusinessAsync(Business1Id));
+        }
+
+        [Fact]
+        public async Task ManageBusiness_DifferentOwner_RestrictedScope_StaysUnauthorized()
+        {
+            // Same regression as on the resources method: the business exists, it just is not
+            // theirs, so it stays a 403 - and only because the existence query drops the filters.
+            var (sut, _) = await BuildAsync(AsUser(OtherOwnerUserId), new RestrictedBusinessScope(Business2Id));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(
                 () => sut.EnsureCanManageBusinessAsync(Business1Id));
         }
@@ -592,6 +624,60 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Authorization
         #endregion
 
         // ===================================================================
+        //  EnsureCanManageAppointmentSeriesAsync
+        // ===================================================================
+        #region EnsureCanManageAppointmentSeriesAsync
+
+        // #365: the series resolves its business from a live appointment, so the id can never be
+        // stale - and the lookup drops the query filters ON PURPOSE (#292/#332) so a booking
+        // outlives its soft-deleted parents. Running the #346 existence check here undid that on
+        // the very next line: the classes of a business that had been taken down could still be
+        // cancelled one at a time but not as a weekly series.
+
+        [Fact]
+        public async Task ManageAppointmentSeries_OfSoftDeletedBusiness_Admin_Passes()
+        {
+            var (sut, db) = await BuildAsync(AsAdmin());
+            await SoftDeleteBusiness1Async(db);
+
+            await sut.EnsureCanManageAppointmentSeriesAsync(Series1Id);
+        }
+
+        [Fact]
+        public async Task ManageAppointmentSeries_OfSoftDeletedBusiness_ActiveEmployee_Passes()
+        {
+            // The teacher still on staff closing the weekly class of an academy that was taken
+            // down. NOTE it has to be the employee branch: an owner with no Employee row of their
+            // own stays denied here either way, because that branch queries Businesses WITH the
+            // filters on - pre-existing behaviour, untouched by #346 and by this fix.
+            var (sut, db) = await BuildAsync(AsUser(EmployeeUserId), new RestrictedBusinessScope(Business1Id));
+            await SoftDeleteBusiness1Async(db);
+
+            await sut.EnsureCanManageAppointmentSeriesAsync(Series1Id);
+        }
+
+        [Fact]
+        public async Task ManageAppointmentSeries_UnknownSeries_ThrowsNotFound()
+        {
+            // Regression: skipping the existence check must not swallow the legitimate 404.
+            var (sut, _) = await BuildAsync(AsAdmin());
+            await Assert.ThrowsAsync<AppointmentSeriesNotFoundException>(
+                () => sut.EnsureCanManageAppointmentSeriesAsync(TestIds.Of(888_888)));
+        }
+
+        [Fact]
+        public async Task ManageAppointmentSeries_OwnerOfDifferentBusiness_Throws()
+        {
+            // Regression: the staff check is now the ONLY guard left on this path, so it has to
+            // keep holding on its own.
+            var (sut, _) = await BuildAsync(AsUser(OtherOwnerUserId));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(
+                () => sut.EnsureCanManageAppointmentSeriesAsync(Series1Id));
+        }
+
+        #endregion
+
+        // ===================================================================
         //  Business-scoped resources (smoke tests for delegation)
         // ===================================================================
         #region EnsureCanManageServiceAsync
@@ -783,6 +869,7 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Authorization
                 StartDate = new DateTime(2026, 5, 18, 10, 0, 0),
                 EndDate = new DateTime(2026, 5, 18, 10, 30, 0),
                 Status = AppointmentStatus.Pending,
+                SeriesId = Series1Id,
             };
 
             var scheduleTemplate1 = new ScheduleTemplate
