@@ -20,7 +20,7 @@ comprobación de autorización falla porque no encontró la identidad del llaman
 |---|---|
 | Algoritmo | `HS256` (pineado; ningún otro se acepta, tampoco `none`) |
 | Clave | Secreto simétrico **compartido**, idéntico en Harmony y en Agendia |
-| `iss` | Debe coincidir con `Jwt:Issuer` de Agendia |
+| `iss` | `SoundMate`. Ver la nota de abajo: Agendia acepta varios emisores |
 | `aud` | Debe coincidir con `Jwt:Audience` de Agendia |
 | Margen de reloj | 1 minuto |
 
@@ -34,6 +34,18 @@ la aplicación no arranca si falta o es más corta.
 > pero implica dos cosas: rotar la clave exige desplegar Harmony y Agendia de forma
 > coordinada, y si algún día Agendia deja de ser de confianza (o aparecen más
 > consumidores), hay que migrar a RS256 con JWKS.
+
+> **Hay dos emisores, y los dos son legítimos (#368).** SoundMate firma los tokens de
+> **usuario**; Agendia firma los suyos de **máquina** (`POST /api/auth/service-token`). Ambos
+> llegan al mismo esquema JwtBearer, así que Agendia tiene que aceptar los dos:
+>
+> - **`Jwt:Issuer`** es lo que Agendia **estampa** en lo que firma (`MRC.Agendia`), y **siempre**
+>   se acepta al validar. No es configurable que deje de serlo: si dejara de aceptarlo,
+>   rechazaría sus propios tokens M2M y toda llamada de servicio daría 401.
+> - **`Jwt:AdditionalIssuers`** es la lista de emisores **adicionales**, y ahí va `SoundMate`.
+>
+> Los aceptados son la **unión** de ambos, nunca solo la lista. Si SoundMate firma con un `iss`
+> que no esté en `Jwt:AdditionalIssuers`, Agendia devuelve **401** sin cuerpo.
 
 ## Claims requeridos
 
