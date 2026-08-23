@@ -70,10 +70,17 @@ El mapeo vive en `ExceptionHandlingMiddleware`. Las excepciones tipadas heredan 
 > así que un negocio reabierto volvía regido por tramos escritos mientras estaba de baja. La
 > distinción con el 403 se mantiene: **404 si el negocio no existe, 403 si existe y no es tuyo.**
 >
-> **Una excepción, a propósito.** Las operaciones sobre una **serie** de citas no lo comprueban
-> (#365): una cita sobrevive a que sus padres estén soft-deleted por decisión de #292/#332, y
-> exigirlo aquí dejaba cancelar las clases una a una pero no la clase semanal entera. Ahí el
-> `businessId` se resuelve de una cita que existe, así que no hay id obsoleto que atrapar.
+> **Una excepción, a propósito.** La **autorización** de las operaciones sobre una **serie** de
+> citas no lo comprueba (#365): una cita sobrevive a que sus padres estén soft-deleted por
+> decisión de #292/#332, y exigirlo aquí dejaba cancelar las clases una a una pero no la clase
+> semanal entera. Ahí el `businessId` se resuelve de una cita que existe, así que no hay id
+> obsoleto que atrapar.
+>
+> Eso desbloquea **cancelar y borrar** la serie, **no moverla**: `POST .../series/{id}/move`
+> revalida cada ocurrencia con el validador de agenda, que resuelve el negocio por el
+> repositorio **filtrado** y lanza `BUSINESS_NOT_FOUND` por su cuenta. Así que mover la serie de
+> un negocio dado de baja **sigue devolviendo 404**, y es la forma buscada: cerrar una academia
+> significa cerrar lo reservado, no reprogramarlo a fechas nuevas.
 
 ## Dominio — reglas de negocio (400)
 

@@ -326,6 +326,13 @@ namespace MRC.Agendia.Infrastructure.Authorization
             // soft-deleted - which is why the staff-only check follows: running the #346
             // existence check here would undo that on the very next line, and the business id
             // came from a real row anyway, so there is nothing stale to catch (#365).
+            //
+            // This unblocks CANCEL and DELETE, not MOVE: MoveSeriesAsync re-validates every
+            // occurrence through IAppointmentSchedulingValidator, which resolves the business
+            // through the FILTERED repository and raises BusinessNotFoundException itself, so
+            // moving a series of a soft-deleted business still answers 404. That is the shape we
+            // want - winding an academy down means closing what is booked, not booking it into
+            // new dates - and MoverSerieDeNegocioBorrado_Sigue404_PeroPorElValidador pins it.
             var businessId = await AppointmentsForAuthorization()
                 .Where(a => a.SeriesId == seriesId)
                 .Select(a => (Guid?)a.Employee.BusinessId)

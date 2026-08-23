@@ -409,6 +409,54 @@ namespace MRC.Agendia.Tests.Integration.SoftDelete
         }
 
         /// <summary>
+        /// The limit of the fix above, pinned on purpose: MOVING the series of a soft-deleted
+        /// business still answers 404, and not from authorization. `MoveSeriesAsync` runs each
+        /// occurrence through `IAppointmentSchedulingValidator`, which resolves the business
+        /// through the FILTERED repository and raises `BusinessNotFoundException` on its own.
+        /// That exception is a `NotFoundException`, and `IsRequestLevel` lists it, so the
+        /// catch that degrades an occurrence to a skip does NOT swallow it: it takes the whole
+        /// request down.
+        ///
+        /// So the three series operations do not behave alike, and that is the intended shape:
+        /// winding an academy down means closing what is booked (cancel, delete), not booking
+        /// it into new dates. Changing that means changing the validator, which guards every
+        /// other booking path too - a decision of its own, not a side effect of #365.
+        /// </summary>
+        [Fact]
+        public async Task MoverSerieDeNegocioBorrado_Sigue404_PeroPorElValidador()
+        {
+            var setup = await BookableBusinessFactory.CreateAsync(_client, _factory.Services, "sd-series-move", SeriesYear);
+
+            var seriesResponse = await BookableBusinessFactory.SendAsync(_client, HttpMethod.Post,
+                "/api/Appointment/series", setup.OwnerToken,
+                new CreateAppointmentSeriesDto(
+                    ClientUserId: setup.ClientUserId,
+                    EmployeeId: setup.EmployeeId,
+                    ServiceId: setup.Service.Id,
+                    StartTime: new TimeOnly(17, 0),
+                    Frequency: RecurrenceFrequency.Weekly,
+                    Interval: 1,
+                    DaysOfWeek: new[] { SeriesDay.DayOfWeek },
+                    DayOfMonth: null,
+                    StartDate: SeriesDay,
+                    UntilDate: SeriesDay.AddDays(7),
+                    Notes: null));
+            seriesResponse.EnsureSuccessStatusCode();
+            var series = await seriesResponse.Content.ReadFromJsonAsync<AppointmentSeriesResultDto>();
+            Assert.Equal(2, series!.Created.Count);
+
+            await DeleteBusinessAsync(setup.Owner.Business.Id);
+
+            var move = await BookableBusinessFactory.SendAsync(_client, HttpMethod.Post,
+                $"/api/Appointment/series/{series.SeriesId}/move", setup.OwnerToken,
+                new MoveAppointmentSeriesDto(NewStartTime: new TimeOnly(18, 0), DayShift: 0));
+
+            Assert.Equal(HttpStatusCode.NotFound, move.StatusCode);
+            var error = await move.Content.ReadFromJsonAsync<ApiError>();
+            Assert.Equal("BUSINESS_NOT_FOUND", error!.Code);
+        }
+
+        /// <summary>
         /// Control for the fix above: dropping the query filters must NOT start telling a
         /// stranger that someone else's appointment exists. Cross-tenant stays a 404 (the R7
         /// convention), not a 403.
