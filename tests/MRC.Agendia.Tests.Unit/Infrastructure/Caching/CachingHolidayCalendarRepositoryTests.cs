@@ -86,5 +86,24 @@ namespace MRC.Agendia.Tests.Unit.Infrastructure.Caching
             await _inner.Received(2).GetByYearAsync(2025, Arg.Any<CancellationToken>());
             await _inner.Received(2).GetByYearAsync(2026, Arg.Any<CancellationToken>());
         }
+
+        [Fact]
+        public async Task A_write_does_not_evict_before_the_unit_of_work_commits()
+        {
+            // #345: the twin of the schedule-template test of the same name, which this file
+            // was missing. The two tests above both call Flush() BEFORE reading again, so the
+            // cache is empty by the time they assert and they pass just as well with the
+            // pre-#306 behaviour of evicting on the spot. Nothing here noticed that the holiday
+            // decorator had stopped queueing. This one asserts the other half: until the unit
+            // of work commits, the cached year must still be served.
+            _inner.GetByYearAsync(2030, Arg.Any<CancellationToken>()).Returns(new List<HolidayCalendar>());
+
+            await _sut.GetByYearAsync(2030);                              // caches
+            await _sut.AddAsync(new HolidayCalendar { Year = 2030 });     // queues only
+
+            await _sut.GetByYearAsync(2030);
+
+            await _inner.Received(1).GetByYearAsync(2030, Arg.Any<CancellationToken>());
+        }
     }
 }
