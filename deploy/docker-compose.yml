@@ -14,7 +14,7 @@
 #
 # Versiones FIJADAS a proposito (no 'latest'): asi cualquiera levanta la misma
 # infra con la que se probo. Para actualizar, sube el tag conscientemente.
-
+name: agendia
 services:
   postgres:
     image: postgres:16
